@@ -86,7 +86,7 @@ LIVE_MODEL          = "models/gemini-2.5-flash-native-audio-preview-12-2025"
 CHANNELS            = 1
 SEND_SAMPLE_RATE    = 16000
 RECEIVE_SAMPLE_RATE = 24000
-CHUNK_SIZE          = 1024
+CHUNK_SIZE          = 512
 
 def _get_api_key() -> str:
     with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -753,6 +753,15 @@ class JarvisLive:
                     )
                 )
             ),
+            realtime_input_config=types.RealtimeInputConfig(
+                automatic_activity_detection=types.AutomaticActivityDetection(
+                    start_of_speech_sensitivity=types.StartSensitivity.START_SENSITIVITY_HIGH,
+                    end_of_speech_sensitivity=types.EndSensitivity.END_SENSITIVITY_HIGH,
+                    prefix_padding_ms=80,
+                    silence_duration_ms=150,
+                )
+            ),
+            thinking_config=types.ThinkingConfig(thinking_budget=0),
         )
         if self._enhanced_live:
             # Affective dialog: JARVIS hears tone/emotion and adapts its voice.
@@ -1091,11 +1100,12 @@ class JarvisLive:
                                 asyncio.create_task(_cam_close())
 
                     if response.tool_call:
-                        fn_responses = []
-                        for fc in response.tool_call.function_calls:
+                        fcs = response.tool_call.function_calls
+                        for fc in fcs:
                             print(f"[JARVIS] 📞 {fc.name}")
-                            fr = await self._execute_tool(fc)
-                            fn_responses.append(fr)
+                        fn_responses = list(await asyncio.gather(
+                            *(self._execute_tool(fc) for fc in fcs)
+                        ))
                         await self.session.send_tool_response(
                             function_responses=fn_responses
                         )

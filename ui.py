@@ -357,7 +357,8 @@ class HudCanvas(QWidget):
         self._last_t     = time.time()
         self._scan       = 0.0
         self._scan2      = 180.0
-        self._rings      = [0.0, 120.0, 240.0]
+        self._core_rot   = 0.0
+        self._rings      = [0.0, 120.0, 240.0, 60.0]
         self._pulses: list[float] = [0.0, 50.0, 100.0]
         self._blink      = True
         self._blink_tick = 0
@@ -405,12 +406,13 @@ class HudCanvas(QWidget):
         self._scale += (self._tgt_scale - self._scale) * sp
         self._halo  += (self._tgt_halo  - self._halo)  * sp
 
-        speeds = [1.3, -0.9, 2.0] if self.speaking else [0.55, -0.35, 0.9]
+        speeds = [1.8, -1.3, 2.6, -2.1] if self.speaking else [0.65, -0.45, 1.05, -0.75]
         for i, spd in enumerate(speeds):
             self._rings[i] = (self._rings[i] + spd) % 360
 
-        self._scan  = (self._scan  + (3.0 if self.speaking else 1.3)) % 360
-        self._scan2 = (self._scan2 + (-2.0 if self.speaking else -0.75)) % 360
+        self._core_rot = (self._core_rot + (2.4 if self.speaking else (1.8 if self.state in ("THINKING", "PROCESSING") else 0.55))) % 360
+        self._scan  = (self._scan  + (3.4 if self.speaking else 1.4)) % 360
+        self._scan2 = (self._scan2 + (-2.3 if self.speaking else -0.85)) % 360
 
         fw  = min(self.width(), self.height())
         lim = fw * 0.74
@@ -448,131 +450,161 @@ class HudCanvas(QWidget):
         cx, cy = W / 2, H / 2
         fw = min(W, H)
 
-        # grid dots
-        p.setPen(QPen(qcol(C.PRI_GHO), 1))
-        for x in range(0, W, 48):
-            for y in range(0, H, 48):
+        # Subtle HUD dot matrix
+        p.setPen(QPen(qcol(C.PRI_GHO, 110), 1))
+        for x in range(0, W, 44):
+            for y in range(0, H, 44):
                 p.drawPoint(x, y)
 
-        r_face = fw * 0.31
+        is_thinking = self.state in ("THINKING", "PROCESSING")
+        core_hex = C.MUTED_C if self.muted else (C.ACC2 if is_thinking else C.PRI)
+        r_core = fw * 0.25 * self._scale
 
-        # halo glow
-        for i in range(10):
-            r   = r_face * (1.8 - i * 0.08)
-            frc = 1.0 - i / 10
-            a   = max(0, min(255, int(self._halo * 0.085 * frc)))
-            col = qcol(C.MUTED_C if self.muted else C.PRI, a)
-            p.setPen(QPen(col, 1.5)); p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawEllipse(QRectF(cx - r, cy - r, r * 2, r * 2))
+        # Outer radial reactor glow
+        glow_r = fw * 0.48
+        grad = QRadialGradient(QPointF(cx, cy), glow_r)
+        glow_a = 25 if self.muted else (95 if self.speaking else 55)
+        grad.setColorAt(0.0, qcol(core_hex, glow_a))
+        grad.setColorAt(0.45, qcol(core_hex, glow_a // 3))
+        grad.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(grad))
+        p.drawEllipse(QRectF(cx - glow_r, cy - glow_r, glow_r * 2, glow_r * 2))
 
-        # pulse rings
+        # Expanding energy pulse rings
         for pr in self._pulses:
-            a   = max(0, int(230 * (1.0 - pr / (fw * 0.74))))
-            col = qcol(C.MUTED_C if self.muted else C.PRI, a)
-            p.setPen(QPen(col, 1.5)); p.setBrush(Qt.BrushStyle.NoBrush)
+            a = max(0, int(210 * (1.0 - pr / (fw * 0.74))))
+            p.setPen(QPen(qcol(core_hex, a), 1.6))
+            p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(QRectF(cx - pr, cy - pr, pr * 2, pr * 2))
 
-        # spinning arc rings
+        # Outer degree-scale ring + rotating cardinal markers
+        t_out, t_in = fw * 0.485, fw * 0.462
+        p.setPen(QPen(qcol(core_hex, 120), 1))
+        for deg in range(0, 360, 6):
+            rad = math.radians(deg)
+            inn = t_in if deg % 30 == 0 else (t_in + 6 if deg % 15 == 0 else t_in + 10)
+            p.drawLine(
+                QPointF(cx + t_out * math.cos(rad), cy - t_out * math.sin(rad)),
+                QPointF(cx + inn * math.cos(rad), cy - inn * math.sin(rad)),
+            )
+
+        # Counter-rotating segmented HUD arcs
         for idx, (r_frac, w_r, arc_l, gap) in enumerate(
-            [(0.48, 3, 115, 78), (0.40, 2, 78, 55), (0.32, 1, 56, 40)]
+            [(0.455, 2.5, 92, 58), (0.415, 2.0, 64, 46), (0.370, 1.5, 42, 30), (0.330, 1.2, 28, 22)]
         ):
             ring_r = fw * r_frac
-            base   = self._rings[idx]
-            a_val  = max(0, min(255, int(self._halo * (1.0 - idx * 0.18))))
-            col    = qcol(C.MUTED_C if self.muted else C.PRI, a_val)
-            p.setPen(QPen(col, w_r)); p.setBrush(Qt.BrushStyle.NoBrush)
+            base = self._rings[idx]
+            a_val = max(30, min(255, int(self._halo * (1.15 - idx * 0.16))))
+            p.setPen(QPen(qcol(core_hex, a_val), w_r))
+            p.setBrush(Qt.BrushStyle.NoBrush)
             angle = base
-            rect  = QRectF(cx - ring_r, cy - ring_r, ring_r * 2, ring_r * 2)
+            rect = QRectF(cx - ring_r, cy - ring_r, ring_r * 2, ring_r * 2)
             while angle < base + 360:
                 p.drawArc(rect, int(angle * 16), int(arc_l * 16))
                 angle += arc_l + gap
 
-        # scanners
-        sr = fw * 0.50
-        sa = min(255, int(self._halo * 1.5))
-        ex = 75 if self.speaking else 44
-        p.setPen(QPen(qcol(C.MUTED_C if self.muted else C.PRI, sa), 2.5))
+        # Orbital energy nodes
+        for idx, r_frac in enumerate((0.455, 0.370)):
+            ang_rad = math.radians(self._rings[idx] + idx * 90)
+            nx = cx + fw * r_frac * math.cos(ang_rad)
+            ny = cy - fw * r_frac * math.sin(ang_rad)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(qcol(C.WHITE, 220 if not self.muted else 80)))
+            p.drawEllipse(QPointF(nx, ny), 3.2, 3.2)
+
+        # Radar / scanner sweep arcs
+        sr = fw * 0.495
+        sa = min(255, int(self._halo * 1.6))
+        ex = 78 if self.speaking else 42
+        p.setPen(QPen(qcol(core_hex, sa), 2.5))
         p.setBrush(Qt.BrushStyle.NoBrush)
         srect = QRectF(cx - sr, cy - sr, sr * 2, sr * 2)
         p.drawArc(srect, int(self._scan * 16), int(ex * 16))
         p.setPen(QPen(qcol(C.ACC, sa // 2), 1.5))
         p.drawArc(srect, int(self._scan2 * 16), int(ex * 16))
 
-        # tick marks
-        t_out, t_in = fw * 0.497, fw * 0.474
-        p.setPen(QPen(qcol(C.PRI, 140), 1))
-        for deg in range(0, 360, 10):
-            rad = math.radians(deg)
-            inn = t_in if deg % 30 == 0 else t_in + 6
-            p.drawLine(
-                QPointF(cx + t_out * math.cos(rad), cy - t_out * math.sin(rad)),
-                QPointF(cx + inn  * math.cos(rad), cy - inn  * math.sin(rad)),
+        # Arc Reactor 10-segment electromagnetic coils
+        coil_r_out = r_core * 1.12
+        coil_r_in  = r_core * 0.78
+        coil_mid   = (coil_r_out + coil_r_in) / 2
+        coil_w     = max(4.0, (coil_r_out - coil_r_in) * 0.72)
+        for i in range(10):
+            seg_a = self._core_rot + i * 36
+            pulse_a = 150 + int(90 * math.sin(self._tick * 0.12 + i * 0.6))
+            if self.muted:
+                pulse_a = 55
+            p.setPen(QPen(qcol(core_hex, min(255, pulse_a)), coil_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            crect = QRectF(cx - coil_mid, cy - coil_mid, coil_mid * 2, coil_mid * 2)
+            p.drawArc(crect, int((seg_a + 4) * 16), int(26 * 16))
+
+        # Inner Arc Reactor housing ring
+        inner_r = r_core * 0.68
+        p.setPen(QPen(qcol(core_hex, 220 if not self.muted else 90), 2.0))
+        p.setBrush(QBrush(qcol(C.DARK, 210)))
+        p.drawEllipse(QRectF(cx - inner_r, cy - inner_r, inner_r * 2, inner_r * 2))
+
+        # Rotating triangular palladium core geometry
+        tri_r = inner_r * 0.76
+        tri_pts = [
+            QPointF(
+                cx + tri_r * math.cos(math.radians(self._core_rot * -1.4 + k * 120)),
+                cy - tri_r * math.sin(math.radians(self._core_rot * -1.4 + k * 120)),
             )
+            for k in range(3)
+        ]
+        p.setPen(QPen(qcol(C.WHITE if not self.muted else C.MUTED_C, 210), 1.8))
+        p.setBrush(QBrush(qcol(core_hex, 45 if not self.muted else 20)))
+        p.drawPolygon(*tri_pts)
 
-        # crosshair
-        ch_r, gap_h = fw * 0.51, fw * 0.16
-        p.setPen(QPen(qcol(C.PRI, int(self._halo * 0.5)), 1))
-        p.drawLine(QPointF(cx - ch_r, cy), QPointF(cx - gap_h, cy))
-        p.drawLine(QPointF(cx + gap_h, cy), QPointF(cx + ch_r, cy))
-        p.drawLine(QPointF(cx, cy - ch_r), QPointF(cx, cy - gap_h))
-        p.drawLine(QPointF(cx, cy + gap_h), QPointF(cx, cy + ch_r))
+        # Bright central plasma core
+        plasma_r = inner_r * (0.42 if self.speaking else 0.34)
+        pgrad = QRadialGradient(QPointF(cx, cy), plasma_r)
+        pgrad.setColorAt(0.0, qcol(C.WHITE, 240 if not self.muted else 80))
+        pgrad.setColorAt(0.55, qcol(core_hex, 190 if not self.muted else 60))
+        pgrad.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(pgrad))
+        p.drawEllipse(QRectF(cx - plasma_r, cy - plasma_r, plasma_r * 2, plasma_r * 2))
 
-        # corner brackets
+        # Assistant name watermark inside core
+        p.setPen(QPen(qcol(C.WHITE, 215 if not self.muted else 100), 1))
+        p.setFont(QFont("Courier New", 10, QFont.Weight.Bold))
+        p.drawText(QRectF(cx - 80, cy - 12, 160, 24), Qt.AlignmentFlag.AlignCenter, self._assistant_name)
+
+        # Corner HUD brackets
         bl = 24
-        bc = qcol(C.PRI, 210)
+        bc = qcol(core_hex, 200)
         hl, hr = cx - fw // 2, cx + fw // 2
         ht, hb = cy - fw // 2, cy + fw // 2
         p.setPen(QPen(bc, 2))
-        for bx, by, dx, dy in [(hl,ht,1,1),(hr,ht,-1,1),(hl,hb,1,-1),(hr,hb,-1,-1)]:
+        for bx, by, dx, dy in [(hl, ht, 1, 1), (hr, ht, -1, 1), (hl, hb, 1, -1), (hr, hb, -1, -1)]:
             p.drawLine(QPointF(bx, by), QPointF(bx + dx * bl, by))
             p.drawLine(QPointF(bx, by), QPointF(bx, by + dy * bl))
 
-        # face
-        if self._face_px:
-            fsz    = int(fw * 0.62 * self._scale)
-            scaled = self._face_px.scaled(
-                fsz, fsz,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            p.drawPixmap(int(cx - fsz / 2), int(cy - fsz / 2), scaled)
-        else:
-            orb_r = int(fw * 0.27 * self._scale)
-            oc    = (200, 0, 50) if self.muted else (0, 60, 110)
-            for i in range(8, 0, -1):
-                r2  = int(orb_r * i / 8)
-                frc = i / 8
-                a   = max(0, min(255, int(self._halo * 1.1 * frc)))
-                p.setBrush(QBrush(QColor(int(oc[0]*frc), int(oc[1]*frc), int(oc[2]*frc), a)))
-                p.setPen(Qt.PenStyle.NoPen)
-                p.drawEllipse(QRectF(cx - r2, cy - r2, r2 * 2, r2 * 2))
-            p.setPen(QPen(qcol(C.PRI, min(255, int(self._halo * 2))), 1))
-            p.setFont(QFont("Courier New", 13, QFont.Weight.Bold))
-            p.drawText(QRectF(cx - 80, cy - 14, 160, 28),
-                       Qt.AlignmentFlag.AlignCenter, self._assistant_name)
-
-        # particles
+        # Energy particles
         for pt in self._particles:
             a = max(0, min(255, int(pt[4] * 255)))
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(qcol(C.PRI, a)))
+            p.setBrush(QBrush(qcol(core_hex, a)))
             p.drawEllipse(QPointF(pt[0], pt[1]), 2.5, 2.5)
 
-        # status text
+        # Status text
         sy = cy + fw * 0.40
         if self.muted:
-            txt, col = "⊘  MUTED",     qcol(C.MUTED_C)
+            txt, col = "⊘  MUTED", qcol(C.MUTED_C)
         elif self.speaking:
-            txt, col = "●  SPEAKING",  qcol(C.ACC)
+            txt, col = "●  SPEAKING", qcol(C.ACC)
         elif self.state == "THINKING":
             sym = "◈" if self._blink else "◇"
-            txt, col = f"{sym}  THINKING",   qcol(C.ACC2)
+            txt, col = f"{sym}  THINKING", qcol(C.ACC2)
         elif self.state == "PROCESSING":
             sym = "▷" if self._blink else "▶"
             txt, col = f"{sym}  PROCESSING", qcol(C.ACC2)
         elif self.state == "LISTENING":
             sym = "●" if self._blink else "○"
-            txt, col = f"{sym}  LISTENING",  qcol(C.GREEN)
+            txt, col = f"{sym}  LISTENING", qcol(C.GREEN)
         else:
             sym = "●" if self._blink else "○"
             txt, col = f"{sym}  {self.state}", qcol(C.PRI)
@@ -581,20 +613,21 @@ class HudCanvas(QWidget):
         p.setFont(QFont("Courier New", 11, QFont.Weight.Bold))
         p.drawText(QRectF(0, sy, W, 26), Qt.AlignmentFlag.AlignCenter, txt)
 
-        # waveform
+        # Mirrored audio spectrum waveform
         wy = sy + 30
-        N, bw = 36, 8
+        N, bw = 40, 7
         wx0 = (W - N * bw) / 2
         for i in range(N):
+            dist = abs(i - N / 2) / (N / 2)
             if self.muted:
                 hgt, cl = 2, qcol(C.MUTED_C)
             elif self.speaking:
-                hgt = random.randint(3, 20)
-                cl  = qcol(C.PRI) if hgt > 12 else qcol(C.PRI_DIM)
+                hgt = max(3, int(random.randint(4, 22) * (1.1 - 0.55 * dist)))
+                cl = qcol(C.PRI) if hgt > 12 else qcol(C.PRI_DIM)
             else:
-                hgt = int(3 + 2 * math.sin(self._tick * 0.09 + i * 0.6))
-                cl  = qcol(C.BORDER_B)
-            p.fillRect(QRectF(wx0 + i * bw, wy + 20 - hgt, bw - 1, hgt), cl)
+                hgt = int(3 + 2.5 * math.sin(self._tick * 0.11 + i * 0.55) * (1.0 - 0.4 * dist))
+                cl = qcol(C.BORDER_B)
+            p.fillRect(QRectF(wx0 + i * bw, wy + 22 - hgt, bw - 1, hgt), cl)
 
 class MetricBar(QWidget):
 
@@ -604,12 +637,17 @@ class MetricBar(QWidget):
         self._color = color
         self._value = 0.0       # 0–100
         self._text  = "--"
-        self.setFixedHeight(38)
+        self._history: list[float] = []
+        self.setFixedHeight(44)
         self.setMinimumWidth(80)
 
     def set_value(self, pct: float, text: str):
         self._value = max(0.0, min(100.0, pct))
         self._text  = text
+        if text != "N/A" and text != "--":
+            self._history.append(self._value)
+            if len(self._history) > 32:
+                self._history.pop(0)
         self.update()
 
     def paintEvent(self, _):
@@ -638,8 +676,37 @@ class MetricBar(QWidget):
         else:
             bar_col = qcol(self._color)
 
+        # Live sparkline / area graph
+        if len(self._history) >= 2:
+            gx, gy, gw, gh = 6.0, 17.0, W - 12.0, H - 27.0
+            n = len(self._history)
+            pts = [
+                QPointF(gx + (i / (n - 1)) * gw, gy + gh - (v / 100.0) * gh)
+                for i, v in enumerate(self._history)
+            ]
+            area_path = QPainterPath()
+            area_path.moveTo(gx, gy + gh)
+            for pt in pts:
+                area_path.lineTo(pt)
+            area_path.lineTo(gx + gw, gy + gh)
+            area_path.closeSubpath()
+            fill_col = QColor(bar_col)
+            fill_col.setAlpha(45)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(fill_col))
+            p.drawPath(area_path)
+
+            line_path = QPainterPath()
+            line_path.moveTo(pts[0])
+            for pt in pts[1:]:
+                line_path.lineTo(pt)
+            p.setPen(QPen(bar_col, 1.3))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(line_path)
+
         if fill_w > 0:
             p.setBrush(QBrush(bar_col))
+            p.setPen(Qt.PenStyle.NoPen)
             p.drawRoundedRect(QRectF(bar_x, bar_y, fill_w, bar_h), 2, 2)
 
         p.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
